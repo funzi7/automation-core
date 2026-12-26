@@ -65,6 +65,7 @@ function decide(overrides = {}) {
     statuses: [],
     evaluatedHead: HEAD,
     currentHead: HEAD,
+    currentHeadCodexSignal: true,
     ...overrides,
   });
 }
@@ -154,6 +155,29 @@ test('removing an override cannot reuse its green check without current-head rev
   assert.equal(decide({ currentHeadCodexSignal: false }).reason, 'current_head_review_pending');
   const overridden = pr({ labels: [{ name: 'codex-p1-acknowledged' }] });
   assert.equal(decide({ pr: overridden, currentHeadCodexSignal: false }).eligible, true);
+});
+
+test('trusted sync candidate cannot reuse a stale green check without review evidence', () => {
+  const sync = pr({
+    title: 'chore(automation): sync from automation-core',
+    head: { ref: 'chore/sync-automation-core' },
+  });
+  assert.equal(decide({ pr: sync, currentHeadCodexSignal: false }).reason, 'current_head_review_pending');
+  assert.equal(decide({ pr: sync, currentHeadCodexSignal: true }).eligible, true);
+  assert.equal(decide({ pr: sync, activeTrustedFinding: true }).reason, 'active_trusted_finding');
+});
+
+test('missing exact-head evidence fails closed even when the latest checks are green', () => {
+  for (const candidate of [
+    pr(),
+    pr({ title: 'chore(automation): sync from automation-core', head: { ref: 'chore/sync-automation-core' } }),
+  ]) {
+    const result = evaluateMergePolicy({
+      pr: candidate, repositoryFullName: REPOSITORY, checkRuns: greenChecks(),
+    });
+    assert.equal(result.eligible, false);
+    assert.equal(result.reason, 'current_head_review_pending');
+  }
 });
 
 test('head SHA movement after validation blocks merge', () => {

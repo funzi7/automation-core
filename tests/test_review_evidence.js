@@ -980,6 +980,12 @@ test('15: paywall-bot PR #103 passes only through the valid structured path', ()
     ...overrides,
   });
 
+  // #103 was an explicit one-off human merge with a red Gate. Neither
+  // that merge nor the retrospective review notes are an attestation.
+  const historical = regression({ verifiedAttestations: [], fallbackPolicyEnabled: false });
+  assert.equal(historical.status, 'pending');
+  assert.equal(historical.authority, 'none');
+
   const decision = regression();
   assert.equal(decision.status, 'clear');
   assert.equal(decision.authority, 'claude_code_fallback');
@@ -1743,6 +1749,48 @@ test('the outdated-thread predicate selects exactly unresolved-and-outdated', as
   }
 });
 
+function mergeGuard(final) {
+  const workflow = fs.readFileSync(path.join(__dirname, '..', 'workflows', 'merge-bot.yml'), 'utf8');
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  const start = workflow.indexOf(final
+    ? '              if (!finalLabels.has(CODEX_OVERRIDE_LABEL)'
+    : "              let reviewEvidence = { accepted: true, authority: 'none'");
+  const end = workflow.indexOf(final
+    ? '              if (\n                !finalLabels.has(CODEX_OVERRIDE_LABEL) &&\n                await hasActiveTrustedBlocker'
+    : '              // The authoritative current review-thread state', start);
+  assert.ok(start >= 0 && end > start, 'must execute the shipped evidence guard');
+  return new AsyncFunction('evidence', 'labels', `
+    const pr = { number: 7, head: { sha: '${HEAD}' }, base: { repo: { default_branch: 'main' } } }, finalPr = pr, prNumber = pr.number, headSha = pr.head.sha;
+    const initialLabels = new Set(labels), finalLabels = new Set(labels);
+    const CODEX_OVERRIDE_LABEL = 'codex-p1-acknowledged';
+    const isTrustedSync = () => true;
+    const core = { info() {} }; let calls = 0, proceeds = false;
+    const hasCurrentHeadReviewEvidence = async () => { calls++; return evidence; };
+    ${final ? 'let reviewEvidence;' : ''}
+    for (const candidate of [pr]) { ${workflow.slice(start, end)} proceeds = true; }
+    return { calls, proceeds };
+  `);
+}
+
+test('both shipped Merge Bot boundaries independently require sync review evidence', async () => {
+  for (const final of [false, true]) {
+    const guard = mergeGuard(final);
+    assert.deepEqual(await guard({ accepted: false, blocking: false, reason: 'current_head_review_pending' }, []), { calls: 1, proceeds: false });
+    assert.deepEqual(await guard({ accepted: true, blocking: false, authority: 'codex' }, []), { calls: 1, proceeds: true });
+    assert.deepEqual(await guard({ accepted: true, blocking: false, authority: 'claude_code_fallback' }, []), { calls: 1, proceeds: true });
+    assert.deepEqual(await guard({ accepted: true, blocking: true }, []), { calls: 1, proceeds: false });
+    assert.deepEqual(await guard({ accepted: false }, ['codex-p1-acknowledged']), { calls: 0, proceeds: true });
+  }
+});
+
+test('sync age never triggers a watchdog redispatch; stale green is rechecked for unresolved state', () => {
+  const watchdog = workflow('claude-fallback-watchdog.yml');
+  assert.doesNotMatch(watchdog, /silentSyncStale|SYNC_GRACE_MINUTES/);
+  assert.match(watchdog, /const codexSignalOnHead = hasReviewSignal && !hasUnresolvedReviewState\(/);
+  assert.match(watchdog, /hasUnresolvedReviewState\(\[\.\.\.reviews, \.\.\.comments\], headSha\) \|\|/);
+  assert.match(workflow('merge-bot.yml'), /if \(hasUnresolvedReviewState\([\s\S]*?reason: 'unresolved_review_state'[\s\S]*?if \(codexSignal\)/);
+});
+
 test('the shipped wiring that consumes the evidence is pinned', () => {
   // The decision functions are tested directly, but the few lines that WIRE
   // them into each workflow are what actually gate a merge. Mutating any of
@@ -1870,6 +1918,64 @@ async function attemptAttestation(overrides = {}) {
   }
   return { posted, failure };
 }
+
+test('edited summaries close quota episodes and unresolved states veto fallback even before threads exist', async () => {
+  const summary = {
+    user: { login: CODEX_REST },
+    created_at: '2026-09-09T01:47:32Z',
+    updated_at: '2026-09-09T09:50:25Z',
+  };
+  const marker = (status, unresolved, sha = HEAD) =>
+    '<!-- codex-review-state:v1 ' + JSON.stringify({
+      code_review: { commit_sha: sha, status, has_unresolved_findings: unresolved },
+    }) + ' -->';
+  const realState = { ...summary, body: marker('completed', true) };
+  const notice = quotaNotice();
+  for (const [label, activity, expected] of [
+    ['prior inactive review', { ...summary, body: marker('in_progress', false) }, true],
+    ['edit tied with decline', { ...summary, updated_at: NOTICE_AT, body: marker('in_progress', false) }, false],
+    ['edit after decline', { ...summary, updated_at: '2026-09-09T10:00:00Z', body: marker('in_progress', false) }, false],
+    ['unresolved before decline', realState, false],
+    ['later multiline unresolved state', {
+      ...summary,
+      body: marker('completed', false, PREVIOUS_HEAD) + '\n' +
+        realState.body.replace('{"code_review"', '{\n"code_review"'),
+    }, false],
+    ['old head', { ...summary, body: marker('completed', true, PREVIOUS_HEAD) }, true],
+    ['untrusted author', { ...realState, user: { login: 'codex-lookalike' } }, true],
+  ]) {
+    const comments = [activity, notice];
+    const result = await attemptAttestation({ comments });
+    assert.equal(result.posted.length, Number(expected), label);
+    for (const name of WORKFLOWS) {
+      const api = loadInlineEvidence(name).make();
+      const inputs = api.collectReviewEvidenceInputs({ comments });
+      const options = {
+        ...inputs, prNumber: 103, headSha: HEAD, headObservedAt: EPOCH_AT,
+        defaultBranch: 'main', comments: [...comments, attestationComment()],
+        fetchRunAttempt: async () => TRUSTED_RUN,
+      };
+      const actual = await api.acceptedFallbackEvidence(options);
+      assert.equal(actual.accepted, expected, name + ': ' + label);
+      const decision = decide({ ...inputs, verifiedAttestations: [attestation()] });
+      assert.equal(decision.status === 'clear', expected, 'module: ' + label);
+    }
+  }
+  const contradicted = decide({ realActivity: [realState], codexSignalOnHead: true });
+  assert.equal(contradicted.status, 'pending');
+  assert.equal(contradicted.authority, 'none');
+});
+
+test('editing an old quota notice cannot renew the 24-hour fallback window', async () => {
+  const stale = { ...quotaNotice({ at: '2026-09-07T10:00:00Z' }), updated_at: NOTICE_AT };
+  const result = await attemptAttestation({ comments: [stale] });
+  assert.equal(result.posted.length, 0);
+  for (const name of WORKFLOWS) {
+    const api = loadInlineEvidence(name).make();
+    const episode = api.evaluateQuotaEpisode([stale], { headObservedAt: EPOCH_AT, attestedAt: NOW });
+    assert.equal(episode.reason, 'stale_quota_evidence', name);
+  }
+});
 
 test('producer: attests only when every canonical precondition holds', async () => {
   const ok = await attemptAttestation();

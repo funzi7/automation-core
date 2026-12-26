@@ -16,6 +16,7 @@ const {
   isCodexTaskResult,
   reactionTargetsOnlyObservedHead,
   REVIEW_STATE_MARKER_PATTERN,
+  reviewStateForHead,
 } = require('../tools/codex_gate_logic');
 
 const CODEX = 'chatgpt-codex-connector';
@@ -695,6 +696,14 @@ const completedReview = (overrides = {}) => ({
 // [label, item, head, expected] — shared by the module test and the inline
 // copies so all four implementations are held to the same table.
 const MARKER_CASES = [
+  ['pretty-printed JSON binds a clean, completed exact-head review',
+    { body: reviewStateBody(JSON.stringify({ code_review: completedReview() }, null, 2)) }, PR120_HEAD, true],
+  ['a second unresolved marker vetoes the first clean marker',
+    { body: PR120_BODY + '\n' + reviewStateBody(completedReview({ has_unresolved_findings: true })) }, PR120_HEAD, false],
+  ['JSON cannot extend beyond a comment boundary',
+    { body: reviewStateBody(completedReview({ extra: 'fragment --> <!-- continued' })) }, PR120_HEAD, false],
+  ['a malformed comment cannot consume a later valid marker',
+    { body: '<!-- codex-review-state:v1 { -->\n' + PR120_BODY }, PR120_HEAD, true],
   ['real PR #120 summary binds its exact head', { body: PR120_BODY }, PR120_HEAD, true],
   ['real PR #120 summary does not bind another head', { body: PR120_BODY }, 'a'.repeat(40), false],
   ['an upper-case commit_sha still binds the lower-case head',
@@ -765,10 +774,9 @@ test('the structured review-state marker binds a completed review to its exact h
   );
 });
 
-// Execute the SHIPPED signalTargetsHead of each workflow, not a mirror. The
-// region from REVIEWED_COMMIT_PATTERN through signalTargetsHead is
-// self-contained in all three workflows (gate and Merge Bot define it as a
-// function, the watchdog as an arrow function).
+// Exercise the shipped binder with the parser extracted from the same
+// workflow's canonical evidence block (not the pure module).
+
 function inlineSignalTargetsHead(name) {
   const body = workflowSource(name);
   const start = body.indexOf('            const REVIEWED_COMMIT_PATTERN = ');
@@ -781,7 +789,11 @@ function inlineSignalTargetsHead(name) {
   assert.ok(end > definition, `${name}: could not bound signalTargetsHead`);
   end += '\n            }'.length;
   if (body[end] === ';') end += 1;
-  const source = body.slice(start, end).split('\n').map((line) => line.slice(12)).join('\n');
+  const parserStart = body.indexOf('            const REVIEW_STATE_MARKER_PATTERN = ');
+  const parserEnd = body.indexOf('\n            }', parserStart);
+  assert.ok(parserStart >= 0 && parserEnd > parserStart, name + ': missing bounded review-state parser');
+  const parser = body.slice(parserStart, parserEnd + '\n            }'.length);
+  const source = (parser + '\n' + body.slice(start, end)).split('\n').map((line) => line.slice(12)).join('\n');
   return {
     source: body.slice(definition, end),
     fn: new Function(`${source}\nreturn signalTargetsHead;`)(),
@@ -812,18 +824,17 @@ test('the review-state marker binding is pinned in every workflow with the manda
       `${name} must document that the marker is machine-written by the trusted connector`);
     assert.match(body, /is NOT a review/, `${name} must document that a non-completed state is not a review`);
     const { source } = inlineSignalTargetsHead(name);
-    assert.match(source, /codex-review-state|REVIEW_STATE_MARKER_PATTERN/,
-      `${name}: signalTargetsHead must consult the review-state marker`);
-    assert.match(source, /review = JSON\.parse\(state\)\?\.code_review;/);
-    assert.match(source, /if \(!review \|\| review\.status !== 'completed'\) return false;/);
-    assert.match(source, /return \/\^\[a-f0-9\]\{40\}\$\/\.test\(reviewedSha\) && reviewedSha === exactHead;/);
+    assert.match(source, /reviewStateForHead\(item, exactHead\)/);
+    const dedented = body.split('\n').map((line) => line.slice(12)).join('\n');
+    assert.ok(dedented.includes(reviewStateForHead.toString()), name + ': parser must match the tested module');
     assert.doesNotMatch(source, /login/, `${name}: trust stays the caller's job inside signalTargetsHead`);
     const order = [
       'isCodexTaskResult(item?.body)) return false',
+      "if (state === 'unresolved') return false",
       'original_commit_id',
       'commit_id || \'\')',
       'REVIEWED_COMMIT_PATTERN',
-      'REVIEW_STATE_MARKER_PATTERN',
+      "if (state === 'completed') return true",
     ];
     const indices = order.map((needle) => source.indexOf(needle));
     indices.forEach((index, position) => assert.ok(index >= 0, `${name}: missing ${order[position]}`));

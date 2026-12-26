@@ -52,13 +52,21 @@ dispatch/update/backup failures alert once per repository/PR/exact-head/
 operation/normalized-error marker; identical retries keep logging without
 repeating Telegram. CI Doctor also ignores internal automation by workflow
 path, including parse-failed runs whose display name degrades to the YAML path.
+Before opening or nudging a fixer issue, it checks failed and cancelled jobs.
+It skips confirmed pre-start failures only when GitHub assigned no runner, ran
+no steps, and every unsuccessful job has only hosted-runner acquisition or
+Actions-budget failure annotations. Mixed, ambiguous or unreadable failures
+retain normal triage. Check annotations use the default token's `checks: read`.
 
 Exact-head review binding is fail-closed against asynchronous races. A review
-must carry GitHub's `commit_id`/`original_commit_id` or Codex's explicit
-`Reviewed commit` marker. A reaction-only clean result is accepted only when
+can bind through GitHub's `commit_id`/`original_commit_id`, Codex's explicit
+`Reviewed commit` marker, or a completed structured review of the full SHA.
+If that exact-head state still reports unresolved findings, a separate
+receipt, reaction or fallback cannot clear it. A reaction alone counts only when
 authenticated Gate history proves the PR has never had another observed head.
 An old-head task or reaction that arrives after a push cannot turn the new head
-green merely because its timestamp is later.
+green merely because its timestamp is later. Syncs require the same
+exact-head review as other PRs; elapsed time and silence never suffice.
 
 **Scheduling (kept light to restrain Actions-minute cost):** CI Doctor runs on
 a cron **twice a day** (06:00 & 18:00 UTC) to sweep the default branch for
@@ -88,7 +96,7 @@ still happen within minutes — the crons are just the backstop.
 |--------|-------------|-------|
 | `ANTHROPIC_API_KEY` | `claude.yml` | **Required for the fixer.** If absent, Claude Fixer exits green (fail-soft) — no fix, no red runs, ~0 minutes. Set only on the repos you want auto-fixed (cost control). |
 | `CROSS_REPO_PAT` | `bootstrap.yml` (onboarding / auto-enrollment), `minutes-guard.yml` | automation-core only. Cross-repo fine-grained PAT (Contents/PRs/Workflows write, Metadata read; all repos). If absent, auto-enrollment exits green with a notice (fail-soft). |
-| `AUTOMATION_PAT` | `ci-doctor.yml`, `merge-bot.yml`, and trusted post-Claude PR creation | **Required for the loop to chain.** It is never passed to Issue-mode Claude or its model-facing checkout. If absent, trusted writes exit green (fail-soft). Needs Contents/PRs/Issues write, Metadata read. An **expired or revoked** PAT is not fail-soft: the first API call fails with `Bad credentials` and Merge Bot, Watchdog and CI Doctor stay red until the secret is rotated (automation-core itself has been in that state since 2026-09-11; see `LOOP_STATE.md` item 9). |
+| `AUTOMATION_PAT` | `ci-doctor.yml`, `merge-bot.yml`, and trusted post-Claude PR creation | **Required for the loop to chain.** It is never passed to Issue-mode Claude or its model-facing checkout. If absent, trusted writes exit green (fail-soft). Needs Contents/PRs/Issues write, Metadata read. An **expired or revoked** PAT is not fail-soft: the first API call fails with `Bad credentials` and Merge Bot, Watchdog and CI Doctor stay red until the secret is rotated. |
 | `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` | optional | Escalation pings on `needs-owner` / protected-path blocks. Messages use `parse_mode: HTML` (Markdown underscores broke us before). Skipped silently if unset. |
 
 ### GITHUB_TOKEN permissions for review evidence
@@ -103,8 +111,8 @@ integration` (found 2026-11-08 on paywall-bot #120/#122 and automation-core
 #58), so no marker was ever written. Both workflows now declare
 `pull-requests: write` together with `issues: write`, and
 `tests/test_workflow_permissions.js` pins that shape for every default-token
-PR comment writer. A missing marker is always fail-closed: reaction-only clean,
-trusted-sync grace and fallback quota episodes all require an authenticated
+PR comment writer. A missing marker is always fail-closed: reaction-only clean
+and fallback quota episodes both require an authenticated
 head epoch and otherwise stay pending; exact-head review evidence
 (`commit_id`, `Reviewed commit`, the connector's completed review-state marker)
 never depends on the marker.
@@ -157,6 +165,9 @@ Rules worth remembering:
 
 - **Any new commit invalidates the attestation.** Review the head that merges.
 - A free-form "Claude reviewed this" comment is never authority.
+- Review activity includes edits to Codex's summary. Activity at or after
+  the latest quota notice closes the episode; editing a quota notice cannot
+  renew its 24-hour window.
 - A real unresolved Codex P1/P2 still blocks, fallback or not; and if Codex
   comes back on the current head, Codex becomes the authority again.
 - This is not an acknowledgement: it never replaces `codex-p1-acknowledged`,

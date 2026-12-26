@@ -120,7 +120,7 @@ jobs:
             const P2_PATTERN = /(?:P2-yellow|(?:^|\n)[\s>*\-_#`]*(?:\*\*\s*P2\s*\*\*|\[P2\]|P2:))/i;
             const REVIEWED_COMMIT_PATTERN = /(?:^|\n)\*\*Reviewed commit:\*\*\s*`([a-f0-9]{10,40})`(?:\s|$)/i;
             // Must match codex-gate.yml / merge-bot.yml / claude-fallback-watchdog.yml.
-            const REVIEW_STATE_MARKER_PATTERN = /<!--\s*codex-review-state:v1\s+(\{.*?\})\s*-->/;
+            // The shared marker parser is defined below.
 
             function isCodexCapacityNotice(body) {
               const text = String(body || '').trim();
@@ -148,6 +148,8 @@ jobs:
               const exactHead = String(headSha || '').toLowerCase();
               if (!/^[a-f0-9]{40}$/.test(exactHead)) return false;
               if (isCodexTaskResult(item?.body)) return false;
+              const state = reviewStateForHead(item, exactHead);
+              if (state === 'unresolved') return false;
               const originalCommit = String(item?.original_commit_id || '').toLowerCase();
               if (originalCommit) return originalCommit === exactHead;
               const commit = String(item?.commit_id || '').toLowerCase();
@@ -158,22 +160,7 @@ jobs:
               // the gate, Merge Bot and the watchdog apply): a COMPLETED code
               // review naming this full SHA is a genuine Codex result on the
               // head, so no fallback may be minted over it.
-              const state = String(item?.body || '').match(REVIEW_STATE_MARKER_PATTERN)?.[1];
-              if (state) {
-                let review = null;
-                try {
-                  review = JSON.parse(state)?.code_review;
-                } catch (e) {
-                  return false;
-                }
-                if (!review || review.status !== 'completed') return false;
-                // Codex's own state saying findings are still unresolved is
-                // not a clean current-head signal, even before the matching
-                // review threads are visible.
-                if (review.has_unresolved_findings === true) return false;
-                const reviewedSha = String(review.commit_sha || '').toLowerCase();
-                return /^[a-f0-9]{40}$/.test(reviewedSha) && reviewedSha === exactHead;
-              }
+              if (state === 'completed') return true;
               return false;
             }
             const isCodex = (user) =>
@@ -238,6 +225,46 @@ jobs:
               );
             }
 
+            const evidenceIsCodex = (item) => isCodex(item?.user);
+            const evidenceIsTaskResult = isCodexTaskResult;
+            // JSON may span lines but cannot cross an HTML comment boundary.
+            // A later clean marker in the same body cannot hide an unresolved one.
+            const REVIEW_STATE_MARKER_PATTERN = /<!--\s*codex-review-state:v1\s+(\{(?:(?!-->)[\s\S])*?\})\s*-->/;
+            function reviewStateForHead(item, headSha) {
+              const head = String(headSha || '').toLowerCase();
+              if (!/^[a-f0-9]{40}$/.test(head)) return null;
+              const markers = new RegExp(REVIEW_STATE_MARKER_PATTERN.source, 'g');
+              let state = null;
+              for (const [, json] of String(item?.body || '').matchAll(markers)) {
+                let review;
+                try {
+                  review = JSON.parse(json)?.code_review;
+                } catch {
+                  continue;
+                }
+                if (review?.status !== 'completed' || String(review.commit_sha || '').toLowerCase() !== head) continue;
+                if (review.has_unresolved_findings === true) return 'unresolved';
+                state = 'completed';
+              }
+              return state;
+            }
+
+            // An edited Codex summary can contradict a receipt or reaction before
+            // GitHub exposes the corresponding threads. It is a veto, not merely
+            // the absence of a positive signal. Never infer severity from this flag.
+            function hasUnresolvedReviewState(items, headSha) {
+              return items.some((item) => evidenceIsCodex(item) && !evidenceIsTaskResult(item.body) &&
+                reviewStateForHead(item, headSha) === 'unresolved');
+            }
+
+            // A later edit counts as activity, never as a fresh quota decline.
+            // Only creation/submission can start or extend a quota episode.
+            function evidenceTimestamp(item, includeUpdates) {
+              const dates = [item?.created_at, item?.submitted_at, item?.at];
+              if (includeUpdates) dates.push(item?.updated_at);
+              return Math.max(0, ...dates.map((value) => new Date(value || 0).getTime() || 0));
+            }
+
             // ---- exact-head binding -----------------------------------------
             const { data: pr } = await github.rest.pulls.get({
               owner, repo, pull_number: prNumber,
@@ -288,6 +315,10 @@ jobs:
               );
             }
 
+            if (hasUnresolvedReviewState([...reviews, ...comments, ...reviewComments], headSha)) {
+              return refuse('Codex reports unresolved findings on this exact head.');
+            }
+
             // If Codex actually reviewed this exact head, Codex is the
             // authority and no fallback may be minted.
             const codexOnHead = [
@@ -309,11 +340,7 @@ jobs:
             // answering); a notice that carries a P1/P2 is activity rather
             // than a notice; and a same-second tie fails closed because REST
             // timestamps cannot prove which came last.
-            const signalAt = (item) => {
-              const at = new Date(item.submitted_at || item.created_at || 0).getTime();
-              return Number.isFinite(at) ? at : 0;
-            };
-            const newestAt = (items) => items.reduce((newest, item) => Math.max(newest, signalAt(item)), 0);
+            const signalAt = (item) => evidenceTimestamp(item, true);
             const otherCodexSignals = [
               ...reviews.map((item) => ({ item, kind: 'review' })),
               ...comments.map((item) => ({ item, kind: 'comment' })),
@@ -325,7 +352,7 @@ jobs:
               !isCodexTaskResult(item.body));
             const newestSignal = otherCodexSignals.reduce((newest, signal) =>
               (!newest || signalAt(signal.item) > signalAt(newest.item)) ? signal : newest, null);
-            const newestNoticeAt = newestAt(quotaNotices);
+            const newestNoticeAt = Math.max(...quotaNotices.map((item) => evidenceTimestamp(item, false)));
             if (newestSignal && signalAt(newestSignal.item) >= newestNoticeAt) {
               return refuse(
                 `a genuine Codex ${newestSignal.kind} at ` +

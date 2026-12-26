@@ -303,7 +303,7 @@ function prObject(fx) {
     labels: fx.labels,
     head: {
       sha: fx.head,
-      ref: 'feat/paywall-source-map',
+      ref: fx.branch || 'feat/paywall-source-map',
       repo: { full_name: `${OWNER}/${REPO}` },
     },
     base: { ref: 'main', repo: { full_name: `${OWNER}/${REPO}`, default_branch: 'main' } },
@@ -936,6 +936,72 @@ function reviewStateComment({
       `| 📝 **Code Review** | ✅ **Completed** | \`${sha.slice(0, 7)}\` | Manual request |\n</details>`,
   };
 }
+
+test('an exact-head unresolved summary vetoes other clean signals before threads are visible', async () => {
+  const unresolved = reviewStateComment({ unresolved: true, anyFindings: true });
+  for (const source of [
+    { reactions: [codexReaction()] },
+    { reviews: [codexReview()] },
+    { comments: [receipt()] },
+  ]) {
+    const result = await runGate(fixture({
+      ...source, comments: [unresolved, ...(source.comments || [])],
+    }));
+    const check = assertVerdict(result, 'failure', TITLE.waiting);
+    assert.match(check.summary, /Codex reports unresolved findings/);
+  }
+  for (const ignored of [
+    { ...unresolved, user: { login: 'untrusted' } },
+    reviewStateComment({ unresolved: true, sha: PREVIOUS_HEAD }),
+    reviewStateComment({ unresolved: false, anyFindings: true }),
+  ]) {
+    const result = await runGate(fixture({ comments: [receipt(), ignored] }));
+    assertVerdict(result, 'success', TITLE.clear);
+  }
+});
+
+test('unresolved exact-head state binds a real severity without inventing one', async () => {
+  const summary = reviewStateComment({ unresolved: true, anyFindings: true });
+  for (const level of ['P1', 'P2']) {
+    const body = summary.body + '\n' + level + ': investigate before merging';
+    const result = await runGate(fixture({ comments: [{ ...summary, body }, receipt()] }));
+    assert.match(assertVerdict(result, 'failure', TITLE.blocked).summary, new RegExp(level + ' \\(PR comment\\)'));
+  }
+  const quoted = { ...summary, body: summary.body + '\n### Summary\nP1: quoting a previous review' };
+  assertVerdict(await runGate(fixture({ comments: [quoted, receipt()] })), 'failure', TITLE.waiting);
+});
+
+test('all bounded multiline state markers veto contradictory clean evidence', async () => {
+  const summary = reviewStateComment({ unresolved: true, anyFindings: true });
+  const multiline = summary.body.replace('{"code_review":', '{\n  "code_review":');
+  const clean = reviewStateComment().body;
+  for (const body of [multiline, clean + '\n' + multiline, multiline + '\n' + clean]) {
+    const result = await runGate(fixture({ comments: [{ ...summary, body }, receipt()] }));
+    assertVerdict(result, 'failure', TITLE.waiting);
+  }
+});
+
+test('a sync with a verified old epoch still needs a genuine exact-head review', async () => {
+  const sync = {
+    title: 'chore(automation): sync from automation-core',
+    branch: 'chore/sync-automation-core',
+  };
+  const realNow = Date.now;
+  Date.now = () => Date.parse(T.headRun) + 7 * 24 * 60 * 60 * 1000;
+  try {
+    for (const comments of [[], [quotaNotice()], [receipt(PREVIOUS_HEAD)]]) {
+      const result = await runGate(fixture({ ...sync, comments }));
+      assertVerdict(result, 'failure', TITLE.waiting);
+      assert.ok(result.attemptLookups.length > 0, 'control: an authenticated marker is available');
+    }
+    const clean = await runGate(fixture({ ...sync, comments: [receipt()] }));
+    assertVerdict(clean, 'success', TITLE.clear);
+    const blocked = await runGate(fixture({ ...sync, comments: [receipt()], threads: [thread()] }));
+    assertVerdict(blocked, 'failure', TITLE.blocked);
+  } finally {
+    Date.now = realNow;
+  }
+});
 
 test('17: a completed review-state marker for the exact head is Codex evidence; anything less is not', async () => {
   // The multi-head deadlock shape: the PR has had two heads, Codex returned

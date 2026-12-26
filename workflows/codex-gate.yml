@@ -18,7 +18,7 @@ name: Codex Gate
 # are forbidden; review events are rechecked through a default-branch
 # workflow_run relay. A PAT-independent scheduled sweep covers thread-state
 # changes that have no supported Actions trigger. Trusted actor allowlisting,
-# Summary/Testing quote stripping and trusted-sync grace remain. A technical
+# Summary/Testing quote stripping and exact-head review apply to syncs too. A technical
 # evaluation error FAILS CLOSED: it publishes a non-success verdict that the
 # next trigger or the scheduled sweep replaces, never a green one.
 #
@@ -162,24 +162,6 @@ jobs:
             const repo = context.repo.repo;
             const prNumbers = JSON.parse(process.env.PR_NUMBERS_JSON || '[]');
 
-            // fix #21: trusted-sync grace-green. A sync PR is a byte-copy of an
-            // upstream automation-core main that already passed our full validation;
-            // Codex engages on syncs inconsistently and SILENCE is not a finding, so
-            // a trusted sync with zero Codex signals auto-clears after a grace window.
-            const SYNC_GRACE_MINUTES = 30;
-            // Trusted-sync predicate — must match merge-bot.yml / codex-gate.yml — keep in sync.
-            const SYNC_TITLE_PREFIX = 'chore(automation): sync from automation-core';
-            const SYNC_BRANCH = 'chore/sync-automation-core';   // branch the sync workflow opens
-            const OWNER_LOGIN = 'funzi7';
-            const isTrustedSync = (pr) => {
-              const titleIsSync = (pr.title || '').startsWith(SYNC_TITLE_PREFIX);
-              const sameRepo = !!(pr.head && pr.head.repo && pr.head.repo.full_name === `${owner}/${repo}`);
-              return titleIsSync && (
-                (pr.user && pr.user.login === OWNER_LOGIN) ||
-                ((pr.head && pr.head.ref === SYNC_BRANCH) && sameRepo)
-              );
-            };
-
             // Strict Codex actor allowlist — must match claude-fallback-watchdog.yml — keep in sync.
             // Exact GitHub App identities: GraphQL reviewThreads omit
             // the REST-style [bot] suffix.
@@ -236,37 +218,20 @@ jobs:
             // or null is NOT a review, a SHA prefix is not a SHA, and the
             // security_review block never speaks for the code review. Who
             // authored the comment stays the caller's trust decision.
-            const REVIEW_STATE_MARKER_PATTERN = /<!--\s*codex-review-state:v1\s+(\{.*?\})\s*-->/;
+            // See reviewStateForHead in the canonical evidence block.
             function signalTargetsHead(item, headSha, headObservedAt, dateField = 'created_at') {
               const exactHead = String(headSha || '').toLowerCase();
               if (!/^[a-f0-9]{40}$/.test(exactHead)) return false;
               if (isCodexTaskResult(item?.body)) return false;
+              const state = reviewStateForHead(item, exactHead);
+              if (state === 'unresolved') return false;
               const originalCommit = String(item?.original_commit_id || '').toLowerCase();
               if (originalCommit) return originalCommit === exactHead;
               const commit = String(item?.commit_id || '').toLowerCase();
               if (commit) return commit === exactHead;
               const marker = String(item?.body || '').match(REVIEWED_COMMIT_PATTERN)?.[1]?.toLowerCase();
               if (marker) return exactHead.startsWith(marker);
-              const state = String(item?.body || '').match(REVIEW_STATE_MARKER_PATTERN)?.[1];
-              if (state) {
-                // Structured review-state marker (see REVIEW_STATE_MARKER_PATTERN):
-                // a completed code review of exactly this full SHA binds,
-                // anything else (unparseable, not completed, prefix,
-                // security_review only) does not.
-                let review = null;
-                try {
-                  review = JSON.parse(state)?.code_review;
-                } catch (e) {
-                  return false;
-                }
-                if (!review || review.status !== 'completed') return false;
-                // Codex's own state saying findings are still unresolved is
-                // not a clean current-head signal, even before the matching
-                // review threads are visible to this evaluator.
-                if (review.has_unresolved_findings === true) return false;
-                const reviewedSha = String(review.commit_sha || '').toLowerCase();
-                return /^[a-f0-9]{40}$/.test(reviewedSha) && reviewedSha === exactHead;
-              }
+              if (state === 'completed') return true;
               // A delayed old-head task may finish after a new push. Timing
               // alone is never an exact-head review binding.
               return false;
@@ -740,6 +705,44 @@ jobs:
               return EVIDENCE_P1.test(semantic) || EVIDENCE_P2.test(semantic);
             }
 
+            // JSON may span lines but cannot cross an HTML comment boundary.
+            // A later clean marker in the same body cannot hide an unresolved one.
+            const REVIEW_STATE_MARKER_PATTERN = /<!--\s*codex-review-state:v1\s+(\{(?:(?!-->)[\s\S])*?\})\s*-->/;
+            function reviewStateForHead(item, headSha) {
+              const head = String(headSha || '').toLowerCase();
+              if (!/^[a-f0-9]{40}$/.test(head)) return null;
+              const markers = new RegExp(REVIEW_STATE_MARKER_PATTERN.source, 'g');
+              let state = null;
+              for (const [, json] of String(item?.body || '').matchAll(markers)) {
+                let review;
+                try {
+                  review = JSON.parse(json)?.code_review;
+                } catch {
+                  continue;
+                }
+                if (review?.status !== 'completed' || String(review.commit_sha || '').toLowerCase() !== head) continue;
+                if (review.has_unresolved_findings === true) return 'unresolved';
+                state = 'completed';
+              }
+              return state;
+            }
+
+            // An edited Codex summary can contradict a receipt or reaction before
+            // GitHub exposes the corresponding threads. It is a veto, not merely
+            // the absence of a positive signal. Never infer severity from this flag.
+            function hasUnresolvedReviewState(items, headSha) {
+              return items.some((item) => evidenceIsCodex(item) && !evidenceIsTaskResult(item.body) &&
+                reviewStateForHead(item, headSha) === 'unresolved');
+            }
+
+            // A later edit counts as activity, never as a fresh quota decline.
+            // Only creation/submission can start or extend a quota episode.
+            function evidenceTimestamp(item, includeUpdates) {
+              const dates = [item?.created_at, item?.submitted_at, item?.at];
+              if (includeUpdates) dates.push(item?.updated_at);
+              return Math.max(0, ...dates.map((value) => new Date(value || 0).getTime() || 0));
+            }
+
             // Build the canonical inputs from the raw Codex surfaces. Every
             // consumer MUST use this, so Gate, Merge Bot and the watchdog see
             // the same quota episode from the same evidence.
@@ -873,13 +876,10 @@ jobs:
             // fails closed too.
             function evaluateQuotaEpisode(notices, options) {
               const settings = options || {};
-              const itemAt = (item) => new Date(
-                item?.created_at || item?.submitted_at || item?.at || 0,
-              ).getTime();
-              const newestOf = (items) => {
+              const newestOf = (items, includeUpdates = false) => {
                 let newest = null;
                 for (const item of items || []) {
-                  const at = itemAt(item);
+                  const at = evidenceTimestamp(item, includeUpdates);
                   if (!Number.isFinite(at) || at <= 0) continue;
                   if (newest === null || at > newest) newest = at;
                 }
@@ -892,7 +892,7 @@ jobs:
               if (newestNotice === null) {
                 return { active: false, reason: 'no_quota_notice', noticeAt: null };
               }
-              const newestReal = newestOf(settings.realActivity);
+              const newestReal = newestOf(settings.realActivity, true);
               // `>=`, not `>`: REST timestamps have one-second precision, so
               // a tie cannot prove the notice came last.
               if (newestReal !== null && newestReal >= newestNotice) {
@@ -1022,6 +1022,11 @@ jobs:
               if (!/^[a-f0-9]{40}$/.test(headSha)) return none('unknown_head');
               // Requirement 7/12: genuine Codex evidence on this head is the
               // authority; the quota episode is over.
+              if (hasUnresolvedReviewState(
+                [...(settings.realActivity || []), ...(settings.comments || [])], headSha,
+              )) {
+                return none('unresolved_review_state');
+              }
               if (settings.codexSignalOnHead) return none('codex_available_on_head');
               // Requirement 5/7: an OUTDATED thread that nobody resolved still
               // holds a live Codex P1/P2. On the normal path a clean Codex
@@ -1257,7 +1262,7 @@ jobs:
                 try {
                   headObservedAt = await observedHeadTransition(prNumber, headSha, comments);
                 } catch (e) {
-                  core.warning(`PR #${prNumber}: exact-head transition lookup failed; unmarked review signals and sync grace stay pending: ${e.message}`);
+                  core.warning(`PR #${prNumber}: exact-head transition lookup failed; unmarked review signals stay pending: ${e.message}`);
                 }
 
                 // Inline review-thread state is authoritative for P1/P2
@@ -1318,11 +1323,6 @@ jobs:
                 const codexReviewComments = reviewComments.filter(c =>
                   isCodex(c.user) && !isCodexCapacityNotice(c.body) && !isCodexTaskResult(c.body));
                 const codexReactions = reactions.filter(r => isCodex(r.user));
-                // Total exact-bindable Codex signals of any date. Zero means
-                // no review result engaged (the trusted-sync grace precondition).
-                const codexSignalCount =
-                  codexReviews.length + codexComments.length +
-                  codexReviewComments.length + codexReactions.length;
 
                 // Exact review.commit_id / original_commit_id / Codex's Reviewed
                 // commit marker binds directly to the SHA. Unmarked comments,
@@ -1372,23 +1372,26 @@ jobs:
                 // clean result is allowed only when authenticated marker
                 // history proves this PR has never had another observed head.
                 // This does not stale an active review thread.
-                const hasCodexSignalOnHead =
-                  allBodies.some(item => item.onHead) || codexReactionOnHead;
+                const unresolvedReviewState = hasUnresolvedReviewState(
+                  [...reviews, ...comments, ...reviewComments], headSha,
+                );
+                const hasCodexSignalOnHead = !unresolvedReviewState &&
+                  (allBodies.some(item => item.onHead) || codexReactionOnHead);
 
-                // Review bodies and top-level PR comments can carry trusted
-                // P1/P2 findings without an inline review thread. They remain
-                // active only when explicitly bound to this SHA or posted after
-                // its observed head transition; a later clean signal cannot
-                // erase them. A new head still requires a fresh review.
+                // Binding a finding is distinct from crediting a clean review.
+                // A completed exact-head unresolved marker binds severity in
+                // this same trusted item, but never supplies a clean signal.
+                const findingTargetsHead = (item, dateField) =>
+                  onHead(item, dateField) || reviewStateForHead(item, headSha) === 'unresolved';
                 const nonInlineFindings = [
                   ...codexReviews.map((review) => ({
                     body: review.body || '',
-                    onHead: onHead(review, 'submitted_at'),
+                    onHead: findingTargetsHead(review, 'submitted_at'),
                     channel: 'review body',
                   })),
                   ...codexComments.map((comment) => ({
                     body: comment.body || '',
-                    onHead: onHead(comment, 'created_at'),
+                    onHead: findingTargetsHead(comment, 'created_at'),
                     channel: 'PR comment',
                   })),
                 ].filter((item) => item.onHead && severity(item.body))
@@ -1483,34 +1486,16 @@ jobs:
                 }
 
                 if (gateDecision.status === 'pending') {
-                  // Preserve trusted-sync grace only for total Codex silence.
-                  // A stale/outdated finding is evidence of engagement and
-                  // therefore can never take this bypass.
-                  const graceMs = SYNC_GRACE_MINUTES * 60 * 1000;
-                  const headAgeMs = headObservedAt
-                    ? Date.now() - headObservedAt.getTime()
-                    : 0;
-                  const silentTrustedSync =
-                    isTrustedSync(pr) && codexSignalCount === 0 &&
-                    gateDecision.reason === 'current_head_review_pending';
-                  if (silentTrustedSync && headAgeMs > graceMs) {
-                    results.push(
-                      `PR #${prNumber}: ✅ trusted sync — no Codex signal within ${SYNC_GRACE_MINUTES}m grace on head ${head7}; auto-cleared`
-                    );
-                    await publishGateCheck(
-                      headSha,
-                      'success',
-                      '🟢 Trusted sync — no Codex findings within grace window',
-                      `Validated byte-copy sync; Codex posted no signal within ${SYNC_GRACE_MINUTES} min of ${head7}.`,
-                    );
-                    continue;
-                  }
+                  // Every pending head, including automation-core syncs, waits
+                  // for valid review evidence. Silence and age cannot turn it green.
                   const reasonText =
                     gateDecision.reason === 'outdated_finding_needs_current_head_signal'
                       ? 'an outdated finding awaits a clean current-head Codex signal'
                       : gateDecision.reason === 'review_thread_truncated'
                         ? 'a review thread has more comments than can be read in one page; cannot prove no Codex finding is unresolved'
-                        : `Codex has not reviewed head ${head7}`;
+                        : unresolvedReviewState
+                          ? `Codex reports unresolved findings on exact head ${head7}`
+                          : `Codex has not reviewed head ${head7}`;
                   // Say plainly why a Claude fallback did not substitute, so an
                   // operator can see which canonical requirement is missing.
                   const fallbackNote =
