@@ -19,6 +19,7 @@ on:
 permissions:
   contents: read
   actions: read
+  checks: read
   issues: write
 
 concurrency:
@@ -45,6 +46,7 @@ jobs:
         if: steps.patcheck.outputs.has_pat == 'true'
         uses: actions/github-script@v8
         env:
+          GH_READONLY_TOKEN: ${{ github.token }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         with:
@@ -156,6 +158,30 @@ jobs:
               }
             }
 
+            // A failed run can consist entirely of jobs GitHub never started.
+            // Only suppress positively identified infrastructure failures:
+            // an empty log or a cancelled job alone is not enough. Read check
+            // annotations with GITHUB_TOKEN; the issue PAT may lack checks:read.
+            const preStartMessages = new Set([
+              'The job was not acquired by Runner of type hosted even after multiple attempts',
+              'The job was not started because an Actions budget is preventing further use.',
+            ]);
+            async function isPreStartFailure(job) {
+              if (!Array.isArray(job.steps) || job.steps.length || job.runner_id || job.runner_name) return false;
+              const checkId = String(job.check_run_url || '').match(/\/check-runs\/(\d+)$/)?.[1];
+              if (!checkId) return false;
+              const response = await fetch(
+                `https://api.github.com/repos/${owner}/${repo}/check-runs/${checkId}/annotations?per_page=100`,
+                { headers: { Authorization: `Bearer ${process.env.GH_READONLY_TOKEN}`, Accept: 'application/vnd.github+json' } },
+              );
+              if (!response.ok) throw new Error(`check annotations: HTTP ${response.status}`);
+              // Do not suppress a mixed or incomplete set of failures.
+              if (/rel="next"/.test(response.headers.get('link') || '')) return false;
+              const failures = (await response.json()).filter((a) => a.annotation_level === 'failure');
+              return failures.length > 0 && failures.every((a) =>
+                a.path === '.github' && preStartMessages.has(String(a.message || '').trim()));
+            }
+
             const seen = new Set();   // (workflowName @ sha7) handled this run
 
             for (const run of runs) {
@@ -167,6 +193,30 @@ jobs:
               const sha7 = (run.head_sha || '').substring(0, 7);
               const key = `${run.name} @ ${sha7}`;
               if (seen.has(key)) continue;
+              // Run this before deduplication, new issues AND retry nudges.
+              // A later infrastructure outage must not hide an earlier code
+              // failure for the same workflow and commit.
+              let failedJobs = [];
+              try {
+                const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
+                  owner, repo, run_id: run.id, filter: 'latest', per_page: 100,
+                });
+                failedJobs = jobs.filter((j) => j.conclusion === 'failure');
+                const unsuccessful = jobs.filter((j) => !['success', 'skipped', 'neutral'].includes(j.conclusion));
+                let infrastructureOnly = unsuccessful.length > 0;
+                for (const job of unsuccessful) {
+                  if (!['failure', 'cancelled'].includes(job.conclusion) || !await isPreStartFailure(job)) {
+                    infrastructureOnly = false;
+                    break;
+                  }
+                }
+                if (infrastructureOnly) {
+                  core.info(`Ignoring confirmed pre-start infrastructure failure: ${run.html_url}`);
+                  continue;
+                }
+              } catch (e) {
+                core.warning(`Cannot confirm infrastructure-only failure for run ${run.id}: ${e.message}`);
+              }
               seen.add(key);
 
               const title = `[ci-doctor] ${key}`;
@@ -174,31 +224,22 @@ jobs:
 
               if (!existing) {
                 // Failed job names + a log tail from the first failed job.
-                let failedJobNames = [];
+                const failedJobNames = failedJobs.map((j) => j.name);
                 let logTail = '';
-                try {
-                  const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
-                    owner, repo, run_id: run.id, filter: 'latest', per_page: 100,
-                  });
-                  const failedJobs = jobs.filter((j) => j.conclusion === 'failure');
-                  failedJobNames = failedJobs.map((j) => j.name);
-                  if (failedJobs.length) {
-                    try {
-                      const res = await github.request(
-                        'GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs',
-                        { owner, repo, job_id: failedJobs[0].id }
-                      );
-                      const text = typeof res.data === 'string'
-                        ? res.data
-                        : Buffer.from(res.data).toString('utf8');
-                      const lines = stripAnsi(text).split('\n').filter(Boolean);
-                      logTail = lines.slice(-60).join('\n');
-                    } catch (e) {
-                      logTail = `(could not fetch job logs: ${e.message})`;
-                    }
+                if (failedJobs.length) {
+                  try {
+                    const res = await github.request(
+                      'GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs',
+                      { owner, repo, job_id: failedJobs[0].id }
+                    );
+                    const text = typeof res.data === 'string'
+                      ? res.data
+                      : Buffer.from(res.data).toString('utf8');
+                    const lines = stripAnsi(text).split('\n').filter(Boolean);
+                    logTail = lines.slice(-60).join('\n');
+                  } catch (e) {
+                    logTail = `(could not fetch job logs: ${e.message})`;
                   }
-                } catch (e) {
-                  core.info(`Could not list jobs for run ${run.id}: ${e.message}`);
                 }
 
                 const body = [

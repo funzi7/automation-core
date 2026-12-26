@@ -21,6 +21,14 @@ The repository preserves a direct-to-main operating convention for automation-co
 
 ## 2. Current Architecture Snapshot
 
+**2026-12-26 — unmerged remediation branch.** See the
+[dated evidence and rollout checklist](loop-build.md). This update supersedes
+the historical #56/#59 pre-merge notes, the prior sync timer exemption and
+the November credential incident status. On this branch CI Doctor checks
+no-runner/no-step job records against GitHub's failure annotations before
+opening or nudging a fixer issue. Unknown or mixed failures retain triage.
+The branch is open as PR #60 with `no-automerge`, targeting `main`.
+
 2026-08-13 completed emergency recovery: bootstrap PR #40 restored Codex Gate parsing in
 merge `fd16f6ad875726386f4f7c029993639cafebaa01`, added durable Watchdog
 Telegram failure dedupe, and made CI Doctor ignore internal automation paths.
@@ -206,7 +214,8 @@ Trust, all fail-closed:
   24 h after the newest notice (Route A also admits one attested before that
   notice, because the head epoch bounds it from below); anything later is
   `stale_quota_evidence`. Any genuine Codex activity at least as new as the
-  newest notice closes the episode — a same-second tie fails closed. No
+  newest notice closes the episode — a same-second tie fails closed.
+  Count edits to Codex activity but never refresh a notice by an edit. No
   authenticated head epoch means no episode at all.
 - Epoch binding and candidate scanning (2026-11-08 hardening, triggered by the
   Codex findings on paywall-bot PR #107): an attestation whose comment predates
@@ -283,7 +292,7 @@ The Codex API backup is dormant by default and requires OpenAI quota plus `CODEX
 
 ### `codex-gate.yml`
 
-The gate blocks until Codex has reviewed the current head and no active P1/P2 remains. Trusted Codex usage-limit/capacity notices are explicitly excluded. Review objects and inline comments bind through immutable `commit_id`/`original_commit_id`; Codex result comments must name the exact `Reviewed commit`. Task summaries and timing-only surfaces never become affirmative review signals, because asynchronous old-head work can complete after a new push. Reaction-only clean is accepted only when authenticated Gate marker history proves there has been no other observed head; after a transition, immutable commit-bearing evidence is mandatory. Authenticated head epochs also preserve A→B→A boundaries and trusted-sync grace. Trusted sync grace-green applies only to zero-signal trusted sync PRs after the server-observed grace window.
+The gate blocks until trusted exact-head review evidence is present and no active P1/P2 remains. Trusted Codex usage-limit/capacity notices are explicitly excluded. Review objects and inline comments bind through immutable `commit_id`/`original_commit_id`; Codex result comments must name the exact `Reviewed commit` or carry a completed full-SHA review-state marker. A trusted unresolved state on that head vetoes receipts, reactions and fallback. Task summaries and timing-only surfaces never become affirmative review signals, because asynchronous old-head work can complete after a new push. Reaction-only clean is accepted only when authenticated Gate marker history proves there has been no other observed head; after a transition, immutable commit-bearing evidence is mandatory. Authenticated head epochs also preserve A→B→A boundaries. Sync PRs receive the same exact-head review checks as other PRs, regardless of elapsed time.
 
 ### `merge-bot.yml`
 
@@ -378,6 +387,18 @@ These are preserved as incident records. They are not current operating instruct
 
 ## 7. Current Open TODO
 
+- Central branch: obtain valid exact-head CI and review. If Codex lacks
+  review credits, stay blocked unless policy explicitly permits and verifies
+  the canonical fallback. Neither repository enabled that policy at inspection.
+- After an authorized merge, refresh consumer syncs and verify each new head.
+  Paywall-bot #107 still needs consumer test migration and genuine thread
+  resolution. Do not modify the automation-managed branch directly.
+
+### Historical implementation and review notes (2026-11-08)
+
+#56 and #59 are now merged. The following records describe conditions at the
+time of the prior investigation, not remaining requests to merge them.
+
 A00. Codex Gate fail-closed enforcement (2026-11-08, branch
 `claude/codex-gate-fail-closed`, PR #59
 <https://github.com/funzi7/automation-core/pull/59>, owner merge pending):
@@ -458,6 +479,8 @@ A. Recovery documentation and expression-safety work completed in this pass:
 - the changed source/mirror workflow pairs are byte-identical; paywall-bot PR
   #96 delivered the expression-safety changes, and one final normal sync is
   required for the delayed-result race correction.
+
+### Outstanding runtime verification
 
 B. Claude-budget-blocked runtime verification:
 

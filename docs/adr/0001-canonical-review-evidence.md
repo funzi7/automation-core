@@ -116,6 +116,11 @@ authenticated head-epoch observation there is no episode at all. A notice that
 itself carries a P1/P2 marker is a finding, not proof of unavailability, and
 never opens an episode (it counts as activity instead).
 
+Codex edits its summary in place. Compare real activity using the latest
+valid creation, submission or update timestamp, including an edit to an
+in-progress summary. An edit cannot renew the quota notice itself. Timestamps
+can disqualify fallback but never bind an unmarked review to a head.
+
 **Route A is bounded by the same TTL.** The original decision gave Route A no
 expiry, reasoning that head-binding plus Codex's silence were observable facts
 and that a wall-clock expiry would only turn a green PR red with nothing having
@@ -170,6 +175,27 @@ unaffected: its four P2s were resolved, not merely outdated.
 The gate publishes `Codex exact-head review accepted` or
 `Claude Code fallback review accepted for exact head; Codex quota unavailable`.
 It never reports "Codex reviewed" for a Claude review.
+
+### 2026-12-26 follow-up (implementation branch; rollout pending)
+
+A trusted completed `code_review` for the full live SHA with
+`has_unresolved_findings: true` is a veto even before its threads arrive.
+Inspect all state markers, including multiline JSON, without reading past
+an HTML comment boundary. A real P1/P2 in that same trusted comment binds
+to the reviewed SHA even though the marker cannot supply clean evidence.
+Do not infer severity from the flag: actual P1/P2 evidence blocks explicitly;
+otherwise keep the check unsuccessful and pending until Codex clears the
+state. Receipts, reactions and a later quota notice cannot erase it. Apply
+this to the producer, Gate, both Merge Bot evidence checks and watchdog.
+A previous SHA, lookalike user or task summary cannot assert this state.
+
+Trusted sync remains a candidate identity, not a review exemption. Gate
+never grants success for silence, Merge Bot checks current evidence even
+with a previously green sync check, and watchdog no longer dispatches merely
+because a sync has aged. The explicit administrator override is unchanged.
+The historical owner-authorized merge of paywall-bot #103 happened with a
+red Gate. Its regression fixture models acceptance **only** with genuine
+structured fallback evidence; the exception itself creates no precedent.
 
 ### 2026-11-08 hardening
 

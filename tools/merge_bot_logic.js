@@ -216,7 +216,7 @@ function evaluateMergePolicy({
   protectedPathHit = false,
   legacyAutomationProven = false,
   companionAutomationProven = false,
-  currentHeadCodexSignal = true,
+  currentHeadCodexSignal = false,
   claudeAutomationProven = false,
   evaluatedHead = pr?.head?.sha,
   currentHead = pr?.head?.sha,
@@ -245,7 +245,6 @@ function evaluateMergePolicy({
   if (!checks.eligible) return checks;
   if (
     !labels.has(CODEX_OVERRIDE_LABEL) &&
-    !isTrustedSync(pr, repositoryFullName) &&
     !currentHeadCodexSignal
   ) {
     return { eligible: false, reason: 'current_head_review_pending' };

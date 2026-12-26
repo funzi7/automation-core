@@ -31,7 +31,27 @@ const HEAD_EPOCH_MARKER_PATTERN = /<!--\s*codex-head-epoch:v3\s+run=(\d+)\s+atte
 // `pending` or null is NOT a review, a SHA prefix is not a SHA, and the
 // security_review block never speaks for the code review. Who authored the
 // comment stays the caller's trust decision.
-const REVIEW_STATE_MARKER_PATTERN = /<!--\s*codex-review-state:v1\s+(\{.*?\})\s*-->/;
+// JSON may span lines but cannot cross an HTML comment boundary.
+// A later clean marker in the same body cannot hide an unresolved one.
+const REVIEW_STATE_MARKER_PATTERN = /<!--\s*codex-review-state:v1\s+(\{(?:(?!-->)[\s\S])*?\})\s*-->/;
+function reviewStateForHead(item, headSha) {
+  const head = String(headSha || '').toLowerCase();
+  if (!/^[a-f0-9]{40}$/.test(head)) return null;
+  const markers = new RegExp(REVIEW_STATE_MARKER_PATTERN.source, 'g');
+  let state = null;
+  for (const [, json] of String(item?.body || '').matchAll(markers)) {
+    let review;
+    try {
+      review = JSON.parse(json)?.code_review;
+    } catch {
+      continue;
+    }
+    if (review?.status !== 'completed' || String(review.commit_sha || '').toLowerCase() !== head) continue;
+    if (review.has_unresolved_findings === true) return 'unresolved';
+    state = 'completed';
+  }
+  return state;
+}
 
 function isCodexCapacityNotice(body) {
   const text = String(body || '').trim();
@@ -49,31 +69,15 @@ function signalTargetsHead(item, headSha, headObservedAt = null, dateField = 'cr
   const exactHead = String(headSha || '').toLowerCase();
   if (!/^[a-f0-9]{40}$/.test(exactHead)) return false;
   if (isCodexTaskResult(item?.body)) return false;
+  const state = reviewStateForHead(item, exactHead);
+  if (state === 'unresolved') return false;
   const originalCommit = String(item?.original_commit_id || '').toLowerCase();
   if (originalCommit) return originalCommit === exactHead;
   const commit = String(item?.commit_id || '').toLowerCase();
   if (commit) return commit === exactHead;
   const marker = String(item?.body || '').match(REVIEWED_COMMIT_PATTERN)?.[1]?.toLowerCase();
   if (marker) return exactHead.startsWith(marker);
-  const state = String(item?.body || '').match(REVIEW_STATE_MARKER_PATTERN)?.[1];
-  if (state) {
-    // Structured review-state marker (see REVIEW_STATE_MARKER_PATTERN): a
-    // completed code review of exactly this full SHA binds, anything else
-    // (unparseable, not completed, prefix, security_review only) does not.
-    let review = null;
-    try {
-      review = JSON.parse(state)?.code_review;
-    } catch (e) {
-      return false;
-    }
-    if (!review || review.status !== 'completed') return false;
-    // Codex's own state saying findings are still unresolved is not a clean
-    // current-head signal, even before the matching review threads are
-    // visible to the evaluator.
-    if (review.has_unresolved_findings === true) return false;
-    const reviewedSha = String(review.commit_sha || '').toLowerCase();
-    return /^[a-f0-9]{40}$/.test(reviewedSha) && reviewedSha === exactHead;
-  }
+  if (state === 'completed') return true;
   // Timing alone cannot bind an asynchronous result to a head: an old-head
   // task can finish after a new push. Affirmative signals must name a commit.
   return false;
@@ -286,6 +290,7 @@ module.exports = {
   REVIEWED_COMMIT_PATTERN,
   HEAD_EPOCH_MARKER_PATTERN,
   REVIEW_STATE_MARKER_PATTERN,
+  reviewStateForHead,
   isCodexCapacityNotice,
   isCodexTaskResult,
   signalTargetsHead,

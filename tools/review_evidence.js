@@ -25,6 +25,8 @@
 const {
   decideCodexGate,
   isCodexCapacityNotice,
+  isCodexTaskResult,
+  reviewStateForHead,
   TRUSTED_CODEX_LOGINS,
 } = require('./codex_gate_logic');
 
@@ -236,6 +238,26 @@ function evaluateFallbackAttestation(attestation, headSha) {
   };
 }
 
+const evidenceIsCodex = (item) => TRUSTED_CODEX_LOGINS.has(
+  String(item?.user?.login || item?.author?.login || ''),
+);
+const evidenceIsTaskResult = isCodexTaskResult;
+// An edited Codex summary can contradict a receipt or reaction before
+// GitHub exposes the corresponding threads. It is a veto, not merely
+// the absence of a positive signal. Never infer severity from this flag.
+function hasUnresolvedReviewState(items, headSha) {
+  return items.some((item) => evidenceIsCodex(item) && !evidenceIsTaskResult(item.body) &&
+    reviewStateForHead(item, headSha) === 'unresolved');
+}
+
+// A later edit counts as activity, never as a fresh quota decline.
+// Only creation/submission can start or extend a quota episode.
+function evidenceTimestamp(item, includeUpdates) {
+  const dates = [item?.created_at, item?.submitted_at, item?.at];
+  if (includeUpdates) dates.push(item?.updated_at);
+  return Math.max(0, ...dates.map((value) => new Date(value || 0).getTime() || 0));
+}
+
 /**
  * Is a trusted Codex quota/capacity episode open for the fallback that was
  * attested at `attestedAt`?
@@ -258,13 +280,10 @@ function evaluateQuotaEpisode(notices = [], {
   attestedAt = null,
   codexSignalOnHead = false,
 } = {}) {
-  const itemAt = (item) => new Date(
-    item?.created_at || item?.submitted_at || item?.at || 0,
-  ).getTime();
-  const newestOf = (items) => {
+  const newestOf = (items, includeUpdates = false) => {
     let newest = null;
     for (const item of items || []) {
-      const at = itemAt(item);
+      const at = evidenceTimestamp(item, includeUpdates);
       if (!Number.isFinite(at) || at <= 0) continue;
       if (newest === null || at > newest) newest = at;
     }
@@ -279,7 +298,7 @@ function evaluateQuotaEpisode(notices = [], {
   if (newestNotice === null) {
     return { active: false, reason: 'no_quota_notice', noticeAt: null };
   }
-  const newestReal = newestOf(realActivity);
+  const newestReal = newestOf(realActivity, true);
   // `>=`, not `>`: REST timestamps have one-second precision, so when a
   // genuine Codex item and the newest notice share a second the order cannot
   // be proven. Fail closed and treat Codex as answering again.
@@ -343,7 +362,7 @@ function decideReviewEvidence({
   headSha,
   threads = [],
   nonInlineFindings = [],
-  codexSignalOnHead = false,
+  codexSignalOnHead: reportedSignal = false,
   verifiedAttestations = [],
   quotaNotices = [],
   realActivity = [],
@@ -356,6 +375,8 @@ function decideReviewEvidence({
   override = false,
   technicalError = false,
 } = {}) {
+  const unresolvedReviewState = hasUnresolvedReviewState(realActivity, headSha);
+  const codexSignalOnHead = reportedSignal && !unresolvedReviewState;
   const episode = evaluateQuotaEpisode(quotaNotices, {
     headObservedAt, realActivity, attestedAt, codexSignalOnHead,
   });
@@ -387,6 +408,10 @@ function decideReviewEvidence({
   // fallback reported on it is still in the code.
   let fallbackReason = fallback.reason;
   let fallbackAccepted = fallback.accepted;
+  if (unresolvedReviewState) {
+    fallbackAccepted = false;
+    fallbackReason = 'unresolved_review_state';
+  }
   if (fallbackAccepted && !fallbackPolicyEnabled) {
     fallbackAccepted = false;
     fallbackReason = 'fallback_policy_disabled';

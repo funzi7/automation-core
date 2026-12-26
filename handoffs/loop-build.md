@@ -4,6 +4,46 @@ Handoff log for the self-healing-loop build. Newest entry is first. Historical e
 
 ---
 
+## [2026-12-26 UTC] Exact-head review and CI Doctor infrastructure triage
+
+- Branch: `fix/exact-head-and-ci-doctor-20261226`, based on `15e44e6` (#59);
+  open as PR #60 with `no-automerge`, targeting `main`. No merge, dispatch or
+  rollout claimed.
+- Reproduced using the shipped scripts with mocked GitHub calls: an edited
+  summary did not close a quota episode; exact-head unresolved state could
+  be masked by fallback, a receipt or a reaction; silence or quota alone
+  cleared an old sync. The producer and consumers now veto unresolved state
+  and use the latest real activity, without extending quota evidence on edit.
+  Gate and both Merge Bot checks require exact-head review for syncs; watchdog
+  no longer dispatches on sync age alone. The #103 regression preserves the
+  distinction between the one-time human merge and valid review evidence.
+- Read-only consumer evidence: paywall-bot #107 at `fe8dfad` matched all
+  eight baseline sources, not this branch. The completed Codex state still
+  reported unresolved findings; 11 unresolved threads (seven current).
+  CI `51888569762` passed 2,960 Python tests but failed the old Node
+  summary-row assertion. Gate `51888569885` still ran the old default-branch
+  code and could not publish the epoch marker. Daily sync resets that branch.
+- Eight open CI Doctor cases showed no runner and no steps: hosted runner
+  acquisition (#86, #90, #91, #117) or Actions budget (#119, #123–#125).
+  The new filter requires positive GitHub annotation evidence before skipping
+  initial issues and retry nudges. Mixed and unknown cases remain visible.
+  No issues changed. Central PAT-backed workflows succeeded in the inspected
+  runs (see LOOP_STATE); the older 401 is historical.
+- Independent review follow-up: three reproduced gaps fixed. The parser
+  checks all complete, bounded multiline state markers; an unresolved
+  marker cannot conceal a P1/P2 in the same comment. The Merge Bot helper
+  now rejects omitted review evidence. Focused review tests: 171 passed.
+- Validation: `bash scripts/validate.sh` passed 184 Node tests, all 59
+  github-script bodies, all eight workflow pairs, YAML/JSON, actionlint and
+  diff checks. Tests are offline, not production acceptance.
+- Pending: exact-head CI and trusted review on the new branch. A Dec 25
+  usage-limit notice on #107 preceded its Dec 26 summary update; it neither
+  establishes current review credits nor authorizes a fallback. If review
+  credits are exhausted the head remains blocked. No policy opt-in observed
+  in either repository. After authorized merge: refresh consumers through
+  ordinary sync, migrate consumer checks, verify actual review findings and
+  revalidate every new head. No changes to #57 or #58.
+
 ## [2026-11-08 UTC] Codex Gate reliability and fail-closed enforcement (paywall-bot Telegraph PRs)
 - PR: <https://github.com/funzi7/automation-core/pull/59>
 - Branch: `claude/codex-gate-fail-closed` (based on `main` `15652f6`)

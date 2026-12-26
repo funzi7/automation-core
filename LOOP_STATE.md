@@ -10,7 +10,16 @@
 
 ---
 
-## Current Snapshot addendum (Codex Gate fail-closed enforcement, 2026-11-08)
+## 2026-12-26 — review and CI Doctor remediation (branch only)
+
+`fix/exact-head-and-ci-doctor-20261226` is based on `origin/main` at
+`15e44e6`. Local acceptance passed (`bash scripts/validate.sh`: 184 Node
+tests, 59 github-script blocks, all eight mirror pairs, actionlint and diff
+checks). The change is open as PR #60 with `no-automerge`, targeting `main`;
+it is not deployed. No physical verification of these new paths is claimed.
+See [the handoff](handoffs/loop-build.md) for evidence and remaining work.
+
+## Historical snapshot (Codex Gate fail-closed enforcement, 2026-11-08)
 
 Investigation of the paywall-bot Codex Gate "failures" seen during the
 Telegraph token fix (PR #120 run `42477092393`, PR #122 run `42485718581`)
@@ -154,6 +163,17 @@ is the permanent human opt-out and is never removed by automation.
 
 ## Current Open TODO (authoritative)
 
+- **Pending:** exact-head review and CI on the new branch, authorized merge,
+  downstream refresh, consumer CI and independent exact-head review of each
+  sync. Review credit availability for a new request is unverified. Do not
+  treat quota messages, silence or #103's one-off owner decision as approval.
+- **Done upstream, not deployed to paywall-bot:** #56 and #59 merged. The
+  current sync #107 still needs its own test migration and finding resolution.
+  Neither repository opted into Claude fallback at inspection time.
+- **Historical credential incident:** Merge Bot run `51915091981`, Watchdog
+  `51914768915` and CI Doctor `51907070849` succeeded on December 26; the
+  prior 401 failure was not reproduced. No credential change is claimed.
+
 1. **Claude-budget-blocked runtime verification:** after Anthropic credit is restored, create one harmless same-repo PR with an active P1 or P2 finding, trigger `@claude fix`, verify a commit reaches the original PR head branch, verify no secondary branch/PR appears, verify the watchdog recognizes delivery, and verify no `no_delivery` marker remains after the successful push.
 2. **OpenAI API quota-blocked verification:** after OpenAI quota is restored, set `CODEX_BACKUP_ENABLED='true'` only on a controlled test repo and verify Codex API `requested` -> real PR-head push and terminal states, including that `codex_agent_failed` posts only the intended `api_error` marker and never enters the normal patch download/apply path.
 3. **Downstream audit:** paywall-bot PR #94 is merged with the seven current
@@ -164,7 +184,7 @@ is the permanent human opt-out and is never removed by automation.
    unverified until checked from each repository's latest sync PR and current
    workflow contents.
 4. **Codex Cloud limitation:** View task, task diff, Created commit hint, or ready diff is not delivery unless the PR branch gets a newer commit after the Cloud marker. No browser/UI automation or fake Update branch API workaround exists.
-5. **Canonical Claude fallback review evidence — merge and rollout pending.**
+5. **Historical pre-merge status for #56 (merged; downstream rollout remains open):**
    The central contract is implemented and deterministically covered in
    automation-core (see `docs/adr/0001-canonical-review-evidence.md`). What
    remains physically pending: (a) **PR #56 is not merged** — its Gate is red
@@ -188,8 +208,8 @@ is the permanent human opt-out and is never removed by automation.
    review and attestation, or a normal Codex review once quota returns. Do not
    claim it passes before that evidence exists.
 7. **Longer-term:** update minutes-guard target coverage after downstream audit; keep direct-to-main and branch-protection decisions explicit.
-8. **Codex Gate fail-closed enforcement (2026-11-08) — PR #59 open, owner merge
-   pending.** Branch `claude/codex-gate-fail-closed`,
+8. **Historical pre-merge record for #59 (merged; head marker observed on #58).**
+   Branch `claude/codex-gate-fail-closed`,
    <https://github.com/funzi7/automation-core/pull/59>. Physically verified:
    the root cause (403 on the PR-comment marker in both repositories; zero
    markers ever written) and the legitimacy of the three paywall-bot merges;
@@ -227,8 +247,8 @@ is the permanent human opt-out and is never removed by automation.
    both runs woken by this PR's green gate (`42526903520`, `42526913653`) — and
    every Merge Bot run since 2026-09-11 — fail with `Unhandled error: HttpError:
    Bad credentials` (401) on the first `AUTOMATION_PAT` call; see item 9.
-9. **`AUTOMATION_PAT` rejected in automation-core since 2026-09-11 — owner
-   action.** Merge Bot, Claude Fallback Watchdog and CI Doctor in THIS
+9. **Historical credential incident, as observed 2026-11-08.**
+   Merge Bot, Claude Fallback Watchdog and CI Doctor in THIS
    repository fail every run with `HttpError: Bad credentials` (401): last
    Merge Bot success 2026-09-08 13:40Z, failures from 2026-09-11 00:27Z through
    today; watchdog and CI Doctor scheduled runs on 2026-11-07/08 show the same
@@ -294,7 +314,9 @@ Synced workflows listed in `sync-config.json`: `codex-auto-fix.yml`, `codex-gate
 - Usage-limit and capacity notices from the trusted Codex actor are explicitly non-review signals.
 - P1 and P2 both block; this must match bridge-trigger severity. Historical P1-only behavior is SUPERSEDED.
 - Freshness is never inferred from Git author/committer dates or from a signal timestamp after the observed head transition. Review objects and inline comments bind through immutable `commit_id`/`original_commit_id`; Codex result comments must name the exact `Reviewed commit`. Task summaries and other unmarked result surfaces are not affirmative because old-head asynchronous work can finish after a new push. Reaction-only clean is the narrow exception: it counts only when authenticated Gate marker history proves the PR has never had another observed head. After any head transition, immutable commit-bearing evidence is mandatory.
-- Trusted-sync grace-green is limited to zero-Codex-signal sync PRs older than `SYNC_GRACE_MINUTES`.
+- Syncs require exact-head review, even after prolonged silence. A completed
+  exact-head state reporting unresolved findings vetoes other clean signals
+  and fallback. Edits to real Codex activity close a prior quota episode.
 - The old in-run self-rerun poll is gone; the watchdog sweep handles late Codex signals and override-label dispatches.
 - 2026-11-08: the head-epoch marker is a comment on a pull request and needs
   `pull-requests: write` (declared alongside `issues: write`); a missing or
@@ -375,13 +397,20 @@ Synced workflows listed in `sync-config.json`: `codex-auto-fix.yml`, `codex-gate
 
 | Repo | Status | Notes |
 |---|---|---|
-| automation-core | loop installed; PAT-backed workflows crashing since 2026-09-11 | Public source of truth and test bed. Codex Gate and CI run normally; Merge Bot, Watchdog and CI Doctor fail every run with `Bad credentials` because the repository's `AUTOMATION_PAT` is rejected (TODO item 9). PRs here are merged by the owner until the secret is rotated. |
-| paywall-bot | sync stale and locally diverged; sync PR #107 blocked | PR #96 normally auto-merged as `cb5cc5d87f335963e1f80db54de11fe706e3f6de`. Checked 2026-11-08: `codex-auto-fix.yml` matches the source; `codex-gate.yml`, `merge-bot.yml` and `claude-fallback-watchdog.yml` were modified locally by `b07344f4` (2026-09-05) and predate PR #56; `claude-fallback-review.yml` absent. Sync PR #107 (head `c770aa5`) is red: Codex P1/P2 findings on the synced gate code (addressed in the 2026-11-08 fail-closed work) and the local `tests/test_codex_gate_logic.js` asserting the local patch. The 2026-11-08 Telegraph PRs #120–#122 were legitimately gated (exact-head Codex receipts, no active P1/P2, CI green) despite the marker 403. |
+| automation-core | central changes not yet merged | Baseline and validation above; no live rollout of this branch. |
+| paywall-bot | sync #107 blocked | At `fe8dfad` the sync matched all eight baseline workflows but did not include this branch. CI and review blocked; see handoff. |
 | OptionsProfitTracker | onboarding PR #12 merged | Verified fact only. Current sync/secrets/variables/permissions/runtime health not checked in this pass. |
 | thai-rent-finder | onboarding PR #80 merged | Verified fact only. Current sync/secrets/variables/permissions/runtime health not checked in this pass. |
 | other downstream repos | via sync where bootstrapped | Do not claim synced or healthy without checking current evidence. |
 
 ## Historical / Superseded Incident Record
+
+Historical repository status (2026-11-08):
+
+| Repo | Status | Notes |
+|---|---|---|
+| automation-core | loop installed; PAT-backed workflows crashing since 2026-09-11 | Public source of truth and test bed. Codex Gate and CI run normally; Merge Bot, Watchdog and CI Doctor fail every run with `Bad credentials` because the repository's `AUTOMATION_PAT` is rejected (TODO item 9). PRs here are merged by the owner until the secret is rotated. |
+| paywall-bot | sync stale and locally diverged; sync PR #107 blocked | PR #96 normally auto-merged as `cb5cc5d87f335963e1f80db54de11fe706e3f6de`. Checked 2026-11-08: `codex-auto-fix.yml` matches the source; `codex-gate.yml`, `merge-bot.yml` and `claude-fallback-watchdog.yml` were modified locally by `b07344f4` (2026-09-05) and predate PR #56; `claude-fallback-review.yml` absent. Sync PR #107 (head `c770aa5`) is red: Codex P1/P2 findings on the synced gate code (addressed in the 2026-11-08 fail-closed work) and the local `tests/test_codex_gate_logic.js` asserting the local patch. The 2026-11-08 Telegraph PRs #120–#122 were legitimately gated (exact-head Codex receipts, no active P1/P2, CI green) despite the marker 403. |
 
 - HISTORICAL: Fix #8 originally treated disabled Codex API backup as first-timeout escalation. SUPERSEDED by fix #23/#26: the disabled API stage is skipped, and escalation happens only after enabled stages fail delivery.
 - HISTORICAL: Early bridge/gate behavior was P1-focused. SUPERSEDED: current bridge and gate both use P1 + P2, P3 excluded.
