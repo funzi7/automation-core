@@ -15,7 +15,8 @@
 `fix/exact-head-and-ci-doctor-20261226` is based on `origin/main` at
 `15e44e6`. Local acceptance passed (`bash scripts/validate.sh`: 184 Node
 tests, 59 github-script blocks, all eight mirror pairs, actionlint and diff
-checks). No deployment or physical verification of these new paths is claimed.
+checks). The change is open as PR #60 with `no-automerge`, targeting `main`;
+it is not deployed. No physical verification of these new paths is claimed.
 See [the handoff](handoffs/loop-build.md) for evidence and remaining work.
 
 ## Historical snapshot (Codex Gate fail-closed enforcement, 2026-11-08)

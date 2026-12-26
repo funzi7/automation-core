@@ -27,6 +27,7 @@ the historical #56/#59 pre-merge notes, the prior sync timer exemption and
 the November credential incident status. On this branch CI Doctor checks
 no-runner/no-step job records against GitHub's failure annotations before
 opening or nudging a fixer issue. Unknown or mixed failures retain triage.
+The branch is open as PR #60 with `no-automerge`, targeting `main`.
 
 2026-08-13 completed emergency recovery: bootstrap PR #40 restored Codex Gate parsing in
 merge `fd16f6ad875726386f4f7c029993639cafebaa01`, added durable Watchdog

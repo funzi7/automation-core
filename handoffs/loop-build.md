@@ -7,7 +7,8 @@ Handoff log for the self-healing-loop build. Newest entry is first. Historical e
 ## [2026-12-26 UTC] Exact-head review and CI Doctor infrastructure triage
 
 - Branch: `fix/exact-head-and-ci-doctor-20261226`, based on `15e44e6` (#59);
-  local implementation and tests only. No merge, dispatch or rollout claimed.
+  open as PR #60 with `no-automerge`, targeting `main`. No merge, dispatch or
+  rollout claimed.
 - Reproduced using the shipped scripts with mocked GitHub calls: an edited
   summary did not close a quota episode; exact-head unresolved state could
   be masked by fallback, a receipt or a reaction; silence or quota alone
